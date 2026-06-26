@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agent Architecture: Vanilla RAG vs. Graphiti</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0d1117; color: #e6edf3;
+         font: 15px/1.55 -apple-system, Segoe UI, Roboto, sans-serif; padding: 32px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0 0 12px; color: #7ee787; }
+  .sub { color: #8b949e; margin: 0 0 28px; }
+  .row { display: flex; gap: 24px; flex-wrap: wrap; }
+  .panel { flex: 1 1 440px; background: #161b22; border: 1px solid #30363d;
+           border-radius: 10px; padding: 18px; }
+  .panel.graphiti h2 { color: #d2a8ff; }
+  .mermaid { background: transparent; }
+  .cols { display: flex; gap: 24px; flex-wrap: wrap; margin-top: 8px; }
+  .col { flex: 1 1 440px; }
+  ul { margin: 6px 0 0; padding-left: 18px; }
+  li { margin: 4px 0; }
+  .pro::marker { content: "+ "; color: #7ee787; }
+  .con::marker { content: "\2212  "; color: #ff7b72; }
+  .tag { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px;
+         background: #21262d; color: #8b949e; margin-left: 8px; }
+  .takeaway { margin-top: 28px; background: #161b22; border: 1px solid #30363d;
+              border-left: 3px solid #d2a8ff; border-radius: 8px; padding: 16px 18px; }
+  code { background: #21262d; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+</style>
+</head>
+<body>
+  <h1>How a Graphiti-backed agent differs from a vanilla RAG agent</h1>
+  <p class="sub">Same LLM. The difference is the memory substrate: flat vector chunks vs. a bi-temporal knowledge graph.</p>
+
+  <div class="row">
+    <div class="panel">
+      <h2>Vanilla RAG agent <span class="tag">flat vector memory</span></h2>
+      <pre class="mermaid">
+graph TD
+  U["User query"] --> A["Agent / LLM"]
+  A -->|"embed query"| V[("Vector DB<br/>flat chunks")]
+  V -->|"top-k similar chunks"| A
+  A --> R["Answer"]
+  D["Documents / history"] -->|"chunk + embed"| V
+  style V fill:#21262d,stroke:#58a6ff,color:#e6edf3
+  style A fill:#1f6feb,stroke:#58a6ff,color:#fff
+  style R fill:#161b22,stroke:#30363d,color:#e6edf3
+      </pre>
+      <p class="sub" style="margin:8px 0 0">Memory = a pile of text chunks ranked by similarity. No entities, no relationships, no time, no provenance. To "update" a fact you re-embed; the old chunk lingers.</p>
+    </div>
+
+    <div class="panel graphiti">
+      <h2>Graphiti-backed agent <span class="tag">bi-temporal knowledge graph</span></h2>
+      <pre class="mermaid">
+graph TD
+  U["User query"] --> A["Agent / LLM"]
+  A -->|"writes episodes (provenance)"| EP["Episode<br/>raw input"]
+  subgraph Ingestion
+    EP --> EX["LLM extract<br/>entities + relations"]
+    EX --> RES["Dedup +<br/>temporal invalidation"]
+    RES --> G[("Graphiti graph + vectors<br/>Neo4j / FalkorDB")]
+  end
+  A -->|"hybrid query<br/>vector + BM25 + graph"| G
+  G -->|"facts w/ valid_at,<br/>provenance, subgraph"| A
+  A --> R["Answer + sources<br/>+ 'as of' time"]
+  style G fill:#21262d,stroke:#d2a8ff,color:#e6edf3
+  style A fill:#8957e5,stroke:#d2a8ff,color:#fff
+  style EP fill:#161b22,stroke:#30363d,color:#e6edf3
+  style EX fill:#161b22,stroke:#30363d,color:#e6edf3
+  style RES fill:#161b22,stroke:#30363d,color:#e6edf3
+  style R fill:#161b22,stroke:#30363d,color:#e6edf3
+      </pre>
+      <p class="sub" style="margin:8px 0 0">Memory = entities and time-stamped relationships. New facts <em>invalidate</em> old ones (keeping history); retrieval is hybrid and returns a connected subgraph with provenance and validity time.</p>
+    </div>
+  </div>
+
+  <h2 style="margin:30px 0 4px; color:#e6edf3;">What actually changes for the agent</h2>
+  <div class="cols">
+    <div class="col">
+      <strong>Graphiti — pros</strong>
+      <ul>
+        <li class="pro"><strong>Time-travel:</strong> answer "true now" vs "true at time&nbsp;T" — never loses history (valid_at / invalid_at).</li>
+        <li class="pro"><strong>Provenance:</strong> every fact links back to the raw episode it came from — auditable, explainable.</li>
+        <li class="pro"><strong>Relationship reasoning:</strong> multi-hop traversal answers "who connects to whom and why" — flat RAG can't.</li>
+        <li class="pro"><strong>Cheap updates:</strong> a changed fact <em>invalidates</em> the old edge — no re-summarizing/re-embedding the corpus.</li>
+        <li class="pro"><strong>Fast retrieval:</strong> vector + BM25 + graph fused with no LLM in the rerank loop → sub-second.</li>
+        <li class="pro"><strong>Memory compounds:</strong> the agent writes episodes back; context accrues over time instead of resetting.</li>
+      </ul>
+    </div>
+    <div class="col">
+      <strong>Graphiti — cons</strong>
+      <ul>
+        <li class="con"><strong>Ingestion cost/latency:</strong> each episode runs LLM extraction + dedup + invalidation — the dominant cost.</li>
+        <li class="con"><strong>Infra:</strong> you must run a graph DB (Neo4j / FalkorDB) + an embedder, vs. one vector store.</li>
+        <li class="con"><strong>Extraction quality:</strong> garbage-in → noisy graph; needs a reliable structured-output model and tuning.</li>
+        <li class="con"><strong>More moving parts:</strong> harder to debug than "chunk → embed → top-k".</li>
+        <li class="con"><strong>Fast-moving API:</strong> newer project; some search internals are semi-private and shift between versions.</li>
+        <li class="con"><strong>Overkill for static corpora:</strong> if facts never change and relationships don't matter, flat RAG is simpler and enough.</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="takeaway">
+    <strong>Bottom line.</strong> Swap flat vector memory for Graphiti when your agent needs <em>memory that evolves</em> — facts that change over time, relationships that matter, and answers you must be able to justify and date (exactly a GTM agent: people change roles, companies raise rounds, deals progress). You pay for it in ingestion cost and a graph DB. If the knowledge is static and relationship-free, stay on vanilla RAG. A pragmatic middle path: keep the agent's <code>retrieve()</code> interface identical and put Graphiti (or our own bi-temporal graph) behind it, so the swap doesn't touch the rest of the agent.
+  </div>
+
+  <script>mermaid.initialize({ startOnLoad: true, theme: "dark" });</script>
+</body>
+</html>
